@@ -15,8 +15,10 @@ name: Draft episode
 #     asset on the permanent draft release "pipeline-state", replaced only when
 #     an episode is published, so a rejected draft leaves no trace
 #
-# Needs the GEMINI_API_KEY repository secret (embeddings only). Voices are the
-# free edge-tts voices; no Gemini TTS or narration (stories are read verbatim).
+# Needs no API key: voices are the free edge-tts voices, stories are read
+# verbatim (no narration), and duplicate stories are found by comparing their
+# words locally (--dedup-method lexical), not with Gemini embeddings.
+# REGULATIONS_GOV_API_KEY is optional (a higher rate limit for one source).
 
 on:
   workflow_dispatch:
@@ -123,16 +125,13 @@ jobs:
           tar -xzf "$RUNNER_TEMP/state/state.tar.gz" -C "$DATA_DIR"
           echo "::notice title=Pipeline state::restored $(du -sh "$RUNNER_TEMP/state/state.tar.gz" | cut -f1) from the pipeline-state draft release"
 
-      - name: Make the episode (free voices, stories read verbatim)
+      - name: Make the episode (free voices, stories read verbatim, no API key)
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           REGULATIONS_GOV_API_KEY: ${{ secrets.REGULATIONS_GOV_API_KEY }}
         run: |
-          if [ -z "$GEMINI_API_KEY" ]; then
-            echo "::error title=Draft episode::the GEMINI_API_KEY repository secret is not set (Settings, Secrets and variables, Actions)"; exit 1
-          fi
           python tools/skills/broadcast/scripts/orchestrate.py --data-dir "$DATA_DIR" --date "$EPISODE_DATE" \
-            --voice-backend edge --no-narration --show-name "AI Stylet" --max-results-per-source "$MAX_RESULTS"
+            --voice-backend edge --no-narration --dedup-method lexical --show-name "AI Stylet" \
+            --max-results-per-source "$MAX_RESULTS"
 
       - name: Package the draft
         run: |

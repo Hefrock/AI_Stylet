@@ -40,7 +40,7 @@ Not in git, on purpose:
 1. **Actions → Draft episode → Run workflow.** Leave the date empty for
    today (UTC). It fetches the day's stories, reads them verbatim with free
    synthetic voices (Microsoft Edge read-aloud voices via `edge-tts`; no
-   Gemini text-to-speech or narration), and attaches the MP3, script, report
+   Google or other paid API), and attaches the MP3, script, report
    and archive to a draft release `ep-<date>`. Running it again for the same
    date replaces the draft. A date that is already published is refused.
 2. **Review.** Open the draft under Releases and listen to the MP3. The
@@ -56,9 +56,9 @@ Both workflows take `tools_ref`, the agent-skills ref to run the tooling from
 
 ## One-time setup
 
-- **Repository secret `GEMINI_API_KEY`** (Settings → Secrets and variables →
-  Actions). Used for story embeddings only. `REGULATIONS_GOV_API_KEY` is
-  optional.
+- **No API key is needed.** Voices are free, stories are read verbatim, and
+  duplicate stories are found by comparing their words locally. The optional
+  `REGULATIONS_GOV_API_KEY` secret raises one source's rate limit.
 - **GitHub Pages** (Settings → Pages → Build and deployment → Deploy from a
   branch → `main`, folder `/docs`). The feed is then at
   `https://hefrock.github.io/AI_Stylet/feed.xml`.
