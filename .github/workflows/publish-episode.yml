@@ -1,0 +1,135 @@
+name: Publish episode
+
+# Makes a reviewed draft (from "Draft episode") public:
+#   1. publishes the ep-<date> release, so its MP3 gets a public URL
+#   2. checks that URL serves the audio
+#   3. regenerates docs/feed.xml and docs/feed-episodes.json with the tooling's
+#      distribute.py, pointing the enclosure at that URL
+#   4. commits the feed, the day's text archive (archive/) and the Obsidian
+#      note (notes/, not served) to the default branch, which GitHub Pages serves
+#   5. saves the pipeline state from the draft as the new state, so stories in
+#      this episode are known to the next one
+# A date that has no draft, or is already published, is refused.
+
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Date of the reviewed draft to publish, YYYY-MM-DD"
+        required: true
+        type: string
+      tools_ref:
+        description: "Hefrock/agent-skills ref to run distribute.py from"
+        default: "main"
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: episode
+  cancel-in-progress: false
+
+env:
+  SITE_URL: https://hefrock.github.io/AI_Stylet
+
+jobs:
+  publish:
+    name: Publish the release, update the feed, save the state
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      INPUT_DATE: ${{ inputs.date }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Check out the tooling (Hefrock/agent-skills)
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          repository: Hefrock/agent-skills
+          ref: ${{ inputs.tools_ref }}
+          path: tools
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Validate the date and find its draft
+        run: |
+          if ! [[ "$INPUT_DATE" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+            echo "::error title=Publish episode::date must be YYYY-MM-DD, got '$INPUT_DATE'"; exit 1
+          fi
+          tag="ep-$INPUT_DATE"
+          is_draft=$(gh release view "$tag" --json isDraft --jq .isDraft 2>/dev/null || echo "none")
+          case "$is_draft" in
+            true) ;;
+            false) echo "::error title=Publish episode::$tag is already published"; exit 1 ;;
+            *) echo "::error title=Publish episode::no draft release $tag; run Draft episode first"; exit 1 ;;
+          esac
+          {
+            echo "EPISODE_DATE=$INPUT_DATE"
+            echo "TAG=$tag"
+            echo "DATA_DIR=$RUNNER_TEMP/data"
+            echo "RELEASE_DIR=$RUNNER_TEMP/release"
+            echo "AUDIO_URL=https://github.com/$GITHUB_REPOSITORY/releases/download/$tag/episode-$INPUT_DATE.mp3"
+          } >> "$GITHUB_ENV"
+
+      - name: Download the draft's files
+        run: |
+          mkdir -p "$RELEASE_DIR"
+          gh release download "$TAG" --dir "$RELEASE_DIR"
+          episode_dir="$DATA_DIR/episodes/$EPISODE_DATE"
+          mkdir -p "$episode_dir"
+          cp "$RELEASE_DIR/episode-$EPISODE_DATE.mp3" "$episode_dir/episode.mp3"
+          cp "$RELEASE_DIR/script-$EPISODE_DATE.json" "$episode_dir/script.json"
+          cp "$RELEASE_DIR/report-$EPISODE_DATE.json" "$episode_dir/report.json"
+          echo "DURATION=$(python3 -c "import json; print(json.load(open('$RELEASE_DIR/episode-meta-$EPISODE_DATE.json'))['duration_seconds'])")" >> "$GITHUB_ENV"
+
+      - name: Publish the release
+        run: gh release edit "$TAG" --draft=false --latest
+
+      - name: Check the public audio URL serves the MP3
+        run: |
+          for attempt in 1 2 3 4 5; do
+            code=$(curl -sSL -o /dev/null -w '%{http_code}' -r 0-1023 "$AUDIO_URL" || true)
+            if [ "$code" = "200" ] || [ "$code" = "206" ]; then echo "audio URL OK ($code)"; exit 0; fi
+            sleep 5
+          done
+          echo "::error title=Publish episode::$AUDIO_URL returned $code; the release is public but the feed was not updated"; exit 1
+
+      - name: Update the feed and notes
+        run: |
+          python tools/skills/broadcast/scripts/distribute.py \
+            --data-dir "$DATA_DIR" --date "$EPISODE_DATE" --publish-dir docs \
+            --base-url "$SITE_URL" --feed-link "$SITE_URL/" \
+            --feed-title "AI Stylet" \
+            --feed-description "An audio digest at the intersection of healthcare and AI. Stories are read from their sources by synthetic voices; every story links to its source." \
+            --itunes-image-url "$SITE_URL/cover.jpg" \
+            --audio-file episode.mp3 --audio-url "$AUDIO_URL" --duration-seconds "$DURATION" \
+            --vault-notes-dir notes
+
+      - name: Add the day's text archive
+        run: |
+          mkdir -p "$RUNNER_TEMP/next-state" archive
+          tar -xzf "$RELEASE_DIR/state-$EPISODE_DATE.tar.gz" -C "$RUNNER_TEMP/next-state"
+          cp "$RUNNER_TEMP/next-state/archive/$EPISODE_DATE.json" "$RUNNER_TEMP/next-state/archive/$EPISODE_DATE.md" archive/
+
+      - name: Commit the feed, archive and notes
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/feed.xml docs/feed-episodes.json archive notes
+          git commit -m "Publish episode $EPISODE_DATE"
+          git push
+
+      - name: Save the pipeline state for the next episode
+        run: |
+          tar -czf "$RUNNER_TEMP/state.tar.gz" -C "$RUNNER_TEMP/next-state" dedup_store.json evidence_store
+          if ! gh release view pipeline-state >/dev/null 2>&1; then
+            gh release create pipeline-state --draft --title "Pipeline state (not an episode)" \
+              --notes "Dedup and evidence state for the broadcast pipeline, replaced each time an episode is published. Kept as a draft release so it stays private and out of git history. Do not publish or delete it."
+          fi
+          gh release upload pipeline-state "$RUNNER_TEMP/state.tar.gz" --clobber
+          echo "::notice title=Publish episode::$TAG published: $AUDIO_URL; feed $SITE_URL/feed.xml"
+          echo "Published **$TAG**. Feed: $SITE_URL/feed.xml (GitHub Pages may take a minute to update)." >> "$GITHUB_STEP_SUMMARY"
